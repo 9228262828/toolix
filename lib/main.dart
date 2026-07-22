@@ -26,6 +26,12 @@ class _ToolixAppState extends State<ToolixApp> {
   }
 
   @override
+  void dispose() {
+    store.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: store,
@@ -530,6 +536,15 @@ class _ToolFormPageState extends State<ToolFormPage> {
   }
 
   @override
+  void dispose() {
+    name.dispose();
+    qty.dispose();
+    serial.dispose();
+    notes.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final store = ToolixScope.of(context);
     category ??= store.categories.first;
@@ -592,25 +607,137 @@ class BorrowPage extends StatelessWidget {
   }
 }
 
-Future<void> _borrowDialog(BuildContext context, ToolixStore store) async {
-  String toolId = store.tools.first.id;
+Future<void> _borrowDialog(BuildContext context, ToolixStore store) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: (_) => _BorrowSheet(store: store),
+  );
+}
+
+class _BorrowSheet extends StatefulWidget {
+  final ToolixStore store;
+  const _BorrowSheet({required this.store});
+
+  @override
+  State<_BorrowSheet> createState() => _BorrowSheetState();
+}
+
+class _BorrowSheetState extends State<_BorrowSheet> {
+  late String toolId;
   final borrower = TextEditingController();
   DateTime? dueDate;
-  await showModalBottomSheet(context: context, isScrollControlled: true, showDragHandle: true, builder: (sheetContext) => StatefulBuilder(builder: (_, setState) => Padding(
-    padding: EdgeInsets.fromLTRB(18, 0, 18, MediaQuery.of(sheetContext).viewInsets.bottom + 24),
-    child: Column(mainAxisSize: MainAxisSize.min, children: [
-      const Text('Borrow Tool', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
-      const SizedBox(height: 16),
-      DropdownButtonFormField<String>(value: toolId, decoration: const InputDecoration(labelText: 'Tool'), items: store.tools.map((e) => DropdownMenuItem(value: e.id, child: Text(e.name))).toList(), onChanged: (v) => setState(() => toolId = v!)),
-      const SizedBox(height: 12),
-      TextField(controller: borrower, decoration: const InputDecoration(labelText: 'Borrower name')),
-      const SizedBox(height: 12),
-      ListTile(tileColor: Theme.of(sheetContext).colorScheme.surfaceContainerHighest, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)), title: const Text('Due date'), subtitle: Text(dueDate == null ? 'Optional' : fmt(dueDate!)), onTap: () async { final v = await showDatePicker(context: sheetContext, firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650))); if (v != null) setState(() => dueDate = v); }),
-      const SizedBox(height: 16),
-      SizedBox(width: double.infinity, child: FilledButton(onPressed: () async { if (borrower.text.trim().isEmpty) return; await store.addBorrow(BorrowRecord(id: DateTime.now().microsecondsSinceEpoch.toString(), toolId: toolId, borrower: borrower.text.trim(), date: DateTime.now(), dueDate: dueDate, returned: false)); if (sheetContext.mounted) Navigator.pop(sheetContext); }, child: const Text('Save'))),
-    ]),
-  )));
-  borrower.dispose();
+  bool saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    toolId = widget.store.tools.first.id;
+  }
+
+  @override
+  void dispose() {
+    borrower.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedPadding(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      padding: EdgeInsets.fromLTRB(
+        18,
+        0,
+        18,
+        MediaQuery.viewInsetsOf(context).bottom + 24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Borrow Tool',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              initialValue: toolId,
+              decoration: const InputDecoration(labelText: 'Tool'),
+              items: widget.store.tools
+                  .map((e) => DropdownMenuItem(value: e.id, child: Text(e.name)))
+                  .toList(),
+              onChanged: saving ? null : (v) => setState(() => toolId = v ?? toolId),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: borrower,
+              enabled: !saving,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(labelText: 'Borrower name'),
+            ),
+            const SizedBox(height: 12),
+            ListTile(
+              tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+              title: const Text('Due date'),
+              subtitle: Text(dueDate == null ? 'Optional' : fmt(dueDate!)),
+              onTap: saving ? null : _pickDueDate,
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: saving ? null : _save,
+                child: saving
+                    ? const SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Save'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickDueDate() async {
+    FocusScope.of(context).unfocus();
+    final value = await showDatePicker(
+      context: context,
+      firstDate: DateTime.now(),
+      lastDate: DateTime.now().add(const Duration(days: 3650)),
+      initialDate: dueDate ?? DateTime.now(),
+    );
+    if (value != null && mounted) setState(() => dueDate = value);
+  }
+
+  Future<void> _save() async {
+    final name = borrower.text.trim();
+    if (name.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter the borrower name.')),
+      );
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() => saving = true);
+    await widget.store.addBorrow(
+      BorrowRecord(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        toolId: toolId,
+        borrower: name,
+        date: DateTime.now(),
+        dueDate: dueDate,
+        returned: false,
+      ),
+    );
+    if (mounted) Navigator.pop(context);
+  }
 }
 
 class MaintenancePage extends StatelessWidget {
@@ -631,29 +758,149 @@ class MaintenancePage extends StatelessWidget {
   }
 }
 
-Future<void> _maintenanceDialog(BuildContext context, ToolixStore store) async {
-  String toolId = store.tools.first.id;
+Future<void> _maintenanceDialog(BuildContext context, ToolixStore store) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: (_) => _MaintenanceSheet(store: store),
+  );
+}
+
+class _MaintenanceSheet extends StatefulWidget {
+  final ToolixStore store;
+  const _MaintenanceSheet({required this.store});
+
+  @override
+  State<_MaintenanceSheet> createState() => _MaintenanceSheetState();
+}
+
+class _MaintenanceSheetState extends State<_MaintenanceSheet> {
+  late String toolId;
   final type = TextEditingController();
   final notes = TextEditingController();
   DateTime? nextDate;
-  await showModalBottomSheet(context: context, isScrollControlled: true, showDragHandle: true, builder: (sheetContext) => StatefulBuilder(builder: (_, setState) => Padding(
-    padding: EdgeInsets.fromLTRB(18, 0, 18, MediaQuery.of(sheetContext).viewInsets.bottom + 24),
-    child: Column(mainAxisSize: MainAxisSize.min, children: [
-      const Text('Maintenance Record', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
-      const SizedBox(height: 16),
-      DropdownButtonFormField<String>(value: toolId, decoration: const InputDecoration(labelText: 'Tool'), items: store.tools.map((e) => DropdownMenuItem(value: e.id, child: Text(e.name))).toList(), onChanged: (v) => setState(() => toolId = v!)),
-      const SizedBox(height: 12),
-      TextField(controller: type, decoration: const InputDecoration(labelText: 'Type', hintText: 'Cleaning, repair, battery...')),
-      const SizedBox(height: 12),
-      ListTile(tileColor: Theme.of(sheetContext).colorScheme.surfaceContainerHighest, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)), title: const Text('Next maintenance'), subtitle: Text(nextDate == null ? 'Optional' : fmt(nextDate!)), onTap: () async { final v = await showDatePicker(context: sheetContext, firstDate: DateTime.now(), lastDate: DateTime.now().add(const Duration(days: 3650))); if (v != null) setState(() => nextDate = v); }),
-      const SizedBox(height: 12),
-      TextField(controller: notes, decoration: const InputDecoration(labelText: 'Notes')),
-      const SizedBox(height: 16),
-      SizedBox(width: double.infinity, child: FilledButton(onPressed: () async { if (type.text.trim().isEmpty) return; await store.addMaintenance(MaintenanceRecord(id: DateTime.now().microsecondsSinceEpoch.toString(), toolId: toolId, type: type.text.trim(), date: DateTime.now(), nextDate: nextDate, notes: notes.text.trim())); if (sheetContext.mounted) Navigator.pop(sheetContext); }, child: const Text('Save'))),
-    ]),
-  )));
-  type.dispose();
-  notes.dispose();
+  bool saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    toolId = widget.store.tools.first.id;
+  }
+
+  @override
+  void dispose() {
+    type.dispose();
+    notes.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedPadding(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      padding: EdgeInsets.fromLTRB(
+        18,
+        0,
+        18,
+        MediaQuery.viewInsetsOf(context).bottom + 24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Maintenance Record',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
+            ),
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              initialValue: toolId,
+              decoration: const InputDecoration(labelText: 'Tool'),
+              items: widget.store.tools
+                  .map((e) => DropdownMenuItem(value: e.id, child: Text(e.name)))
+                  .toList(),
+              onChanged: saving ? null : (v) => setState(() => toolId = v ?? toolId),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: type,
+              enabled: !saving,
+              decoration: const InputDecoration(
+                labelText: 'Type',
+                hintText: 'Cleaning, repair, battery...',
+              ),
+            ),
+            const SizedBox(height: 12),
+            ListTile(
+              tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+              title: const Text('Next maintenance'),
+              subtitle: Text(nextDate == null ? 'Optional' : fmt(nextDate!)),
+              onTap: saving ? null : _pickNextDate,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: notes,
+              enabled: !saving,
+              minLines: 1,
+              maxLines: 3,
+              decoration: const InputDecoration(labelText: 'Notes'),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: saving ? null : _save,
+                child: saving
+                    ? const SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Save'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickNextDate() async {
+    FocusScope.of(context).unfocus();
+    final value = await showDatePicker(
+      context: context,
+      firstDate: DateTime.now(),
+      lastDate: DateTime.now().add(const Duration(days: 3650)),
+      initialDate: nextDate ?? DateTime.now(),
+    );
+    if (value != null && mounted) setState(() => nextDate = value);
+  }
+
+  Future<void> _save() async {
+    final maintenanceType = type.text.trim();
+    if (maintenanceType.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter the maintenance type.')),
+      );
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() => saving = true);
+    await widget.store.addMaintenance(
+      MaintenanceRecord(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        toolId: toolId,
+        type: maintenanceType,
+        date: DateTime.now(),
+        nextDate: nextDate,
+        notes: notes.text.trim(),
+      ),
+    );
+    if (mounted) Navigator.pop(context);
+  }
 }
 
 class OrganizePage extends StatelessWidget {
@@ -676,7 +923,37 @@ class SimpleList extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Colors.transparent,
-    floatingActionButton: FloatingActionButton.extended(onPressed: () async { final c = TextEditingController(); final v = await showDialog<String>(context: context, builder: (_) => AlertDialog(title: Text('Add $title'), content: TextField(controller: c, autofocus: true, decoration: InputDecoration(labelText: '$title name')), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(context, c.text), child: const Text('Add'))])); c.dispose(); if (v != null) await onAdd(v); }, icon: const Icon(Icons.add), label: Text('Add $title')),
+    floatingActionButton: FloatingActionButton.extended(
+      onPressed: () async {
+        var text = '';
+        final value = await showDialog<String>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text('Add $title'),
+            content: TextField(
+              autofocus: true,
+              textInputAction: TextInputAction.done,
+              decoration: InputDecoration(labelText: '$title name'),
+              onChanged: (v) => text = v,
+              onSubmitted: (v) => Navigator.pop(dialogContext, v),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, text),
+                child: const Text('Add'),
+              ),
+            ],
+          ),
+        );
+        if (value != null && value.trim().isNotEmpty) await onAdd(value);
+      },
+      icon: const Icon(Icons.add),
+      label: Text('Add $title'),
+    ),
     body: ListView(padding: const EdgeInsets.fromLTRB(18, 16, 18, 100), children: values.map((e) => Card(margin: const EdgeInsets.only(bottom: 12), child: ListTile(leading: CircleAvatar(child: Icon(title == 'Category' ? Icons.category : Icons.location_on)), title: Text(e, style: const TextStyle(fontWeight: FontWeight.w800))))).toList()),
   );
 }
